@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
@@ -19,9 +20,16 @@ import yt_dlp
 from yt_indir import (
     QUALITY_MAP,
     build_base_ydl_opts,
+    check_dependencies,
     classify_url,
     format_bytes,
+    install_missing_dependencies,
     is_valid_youtube_url,
+)
+
+COOKIE_EXTENSION_URL = (
+    "https://chromewebstore.google.com/detail/"
+    "get-cookies-txt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
 )
 
 QUALITY_OPTIONS: list[tuple[str, str]] = [
@@ -97,6 +105,7 @@ class YouTubeDownloaderGUI:
 
         self._build_ui()
         self._poll_events()
+        self.root.after(250, self._check_startup_dependencies)
 
     def _build_ui(self) -> None:
         main = ttk.Frame(self.root, padding=16)
@@ -157,7 +166,8 @@ class YouTubeDownloaderGUI:
         ttk.Label(cookie_frame, text="veya cookies.txt:").grid(row=0, column=1, padx=(0, 6))
         ttk.Entry(cookie_frame, textvariable=self.cookie_file_var).grid(row=0, column=2, sticky="ew", padx=(0, 6))
         ttk.Button(cookie_frame, text="Dosya...", command=self._choose_cookie_file).grid(row=0, column=3, padx=(0, 6))
-        ttk.Button(cookie_frame, text="Otomatik Bul", command=self._auto_find_cookie_file).grid(row=0, column=4)
+        ttk.Button(cookie_frame, text="Otomatik Bul", command=self._auto_find_cookie_file).grid(row=0, column=4, padx=(0, 6))
+        ttk.Button(cookie_frame, text="Eklenti Rehberi", command=self._open_cookie_guide).grid(row=0, column=5)
 
         # İşlem butonları
         btn_frame = ttk.Frame(main)
@@ -165,7 +175,9 @@ class YouTubeDownloaderGUI:
         self.start_btn = ttk.Button(btn_frame, text="İndirmeyi Başlat", command=self._start_download)
         self.start_btn.pack(side="left", padx=(0, 8))
         self.cancel_btn = ttk.Button(btn_frame, text="İptal Et", command=self._cancel_download, state="disabled")
-        self.cancel_btn.pack(side="left")
+        self.cancel_btn.pack(side="left", padx=(0, 8))
+        self.setup_btn = ttk.Button(btn_frame, text="Bileşenleri Kontrol Et / Kur", command=self._run_setup_ui)
+        self.setup_btn.pack(side="right")
 
         # İlerleme çubuğu ve durum
         prog_frame = ttk.Frame(main)
@@ -229,6 +241,74 @@ class YouTubeDownloaderGUI:
                 "Bulunamadı",
                 "Proje klasöründe veya İndirilenler (Downloads) klasöründe cookies.txt bulunamadı.",
             )
+
+    def _open_cookie_guide(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("cookies.txt Eklenti Rehberi")
+        win.resizable(False, False)
+        frame = ttk.Frame(win, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(
+            frame,
+            text=(
+                "Üyelere özel videolar için YouTube çerezlerini dışa aktarma:\n\n"
+                "1. Aşağıdaki butonla Chrome'da 'Get cookies.txt LOCALLY' eklentisini kurun.\n"
+                "2. YouTube'a (üyeliğinizin açık olduğu hesapla) girin.\n"
+                "3. Eklenti simgesine tıklayıp 'Export' ile cookies.txt dosyasını indirin.\n"
+                "4. 'cookies.txt Bul' butonuna tıklayın (İndirilenler'den otomatik seçilir)."
+            ),
+            justify="left",
+        ).pack(anchor="w", pady=(0, 12))
+
+        btns = ttk.Frame(frame)
+        btns.pack(fill="x")
+        ttk.Button(
+            btns,
+            text="1. Eklenti Sayfasını Aç",
+            command=lambda: webbrowser.open(COOKIE_EXTENSION_URL),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            btns,
+            text="2. YouTube'u Aç",
+            command=lambda: webbrowser.open("https://www.youtube.com"),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            btns,
+            text="3. cookies.txt Bul",
+            command=lambda: (self._auto_find_cookie_file(), win.destroy()),
+        ).pack(side="left")
+
+    def _check_startup_dependencies(self) -> None:
+        missing = check_dependencies()
+        if not missing:
+            return
+        names = ", ".join(missing)
+        if messagebox.askyesno(
+            "Eksik Bileşenler",
+            f"Sistemde şu bileşenler eksik görünüyor: {names}\n\n"
+            "Otomatik olarak kurulmasını ister misiniz?",
+        ):
+            self._run_setup_ui()
+
+    def _run_setup_ui(self) -> None:
+        missing = check_dependencies()
+        if not missing:
+            self._append_log("Tüm gerekli bileşenler (yt-dlp, ffmpeg, JavaScript runtime) kurulu.")
+            messagebox.showinfo("Hazır", "Tüm gerekli bileşenler sisteminizde kurulu.")
+            return
+
+        self.setup_btn.configure(state="disabled")
+        self.status_var.set("Eksik bileşenler kuruluyor...")
+        self._append_log(f"--- Eksik bileşenler kuruluyor: {', '.join(missing)} ---")
+
+        def worker() -> None:
+            ok, remaining = install_missing_dependencies(
+                log_fn=lambda msg: self.event_queue.put(("log", msg))
+            )
+            self.event_queue.put(("setup_done", (ok, remaining)))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _append_log(self, message: str) -> None:
         self.log_text.configure(state="normal")
@@ -393,6 +473,18 @@ class YouTubeDownloaderGUI:
                     pct, text = payload
                     self.progress_var.set(pct)
                     self.status_var.set(text)
+                elif kind == "setup_done":
+                    ok, remaining = payload
+                    self.setup_btn.configure(state="normal")
+                    if ok:
+                        self.status_var.set("Kurulum tamamlandı")
+                        messagebox.showinfo("Kurulum Tamamlandı", "Tüm eksik bileşenler başarıyla kuruldu.")
+                    else:
+                        self.status_var.set("Bazı bileşenler kurulamadı")
+                        messagebox.showwarning(
+                            "Eksik Kalanlar",
+                            f"Şu bileşenler otomatik kurulamadı: {', '.join(remaining)}",
+                        )
                 elif kind == "done":
                     success, message = payload
                     self._set_running(False)

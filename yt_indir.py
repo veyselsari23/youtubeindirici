@@ -4,22 +4,29 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 try:
     import yt_dlp
 except ImportError:
-    print(
-        "Hata: 'yt-dlp' paketi bulunamadı.\n"
-        "Kurmak için: pip install -r requirements.txt",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+    print("'yt-dlp' paketi bulunamadı, pip ile otomatik kuruluyor...")
+    try:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"])
+        import yt_dlp  # type: ignore[no-redef]
+    except Exception as exc:
+        print(
+            f"Hata: 'yt-dlp' otomatik kurulamadı ({exc}).\n"
+            "Elle kurmak için: pip install -r requirements.txt",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 QUALITY_MAP: dict[str, int | None] = {
@@ -154,6 +161,76 @@ def detect_js_runtimes() -> dict[str, dict[str, str | None]]:
         if found:
             runtimes[name] = {"path": found}
     return runtimes
+
+
+def check_dependencies() -> list[str]:
+    """Eksik sistem bileşenlerinin listesini döndürür (yt-dlp, ffmpeg, js_runtime)."""
+    missing: list[str] = []
+    if importlib.util.find_spec("yt_dlp") is None:
+        missing.append("yt-dlp")
+    if shutil.which("ffmpeg") is None:
+        missing.append("ffmpeg")
+    if not detect_js_runtimes():
+        missing.append("node")
+    return missing
+
+
+def install_missing_dependencies(
+    log_fn: Callable[[str], None] = print,
+) -> tuple[bool, list[str]]:
+    """Eksik bileşenleri otomatik kurmayı dener.
+
+    Returns:
+        (all_ok, remaining_missing)
+    """
+    missing = check_dependencies()
+    if not missing:
+        log_fn("Tüm gerekli bileşenler (yt-dlp, ffmpeg, JavaScript runtime) zaten kurulu.")
+        return True, []
+
+    if "yt-dlp" in missing:
+        log_fn("Kuruluyor: yt-dlp (pip)...")
+        try:
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"])
+            log_fn("yt-dlp kuruldu.")
+        except Exception as exc:
+            log_fn(f"Hata: yt-dlp kurulamadı ({exc}).")
+
+    brew_deps = [dep for dep in ("ffmpeg", "node") if dep in missing]
+    if brew_deps:
+        if sys.platform == "darwin" and shutil.which("brew"):
+            for dep in brew_deps:
+                log_fn(f"Kuruluyor: {dep} (Homebrew)...")
+                try:
+                    proc = subprocess.run(
+                        ["brew", "install", dep],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        log_fn(f"{dep} başarıyla kuruldu.")
+                    else:
+                        err = (proc.stderr or proc.stdout or "").strip()
+                        log_fn(f"Hata: {dep} kurulamadı: {err}")
+                except Exception as exc:
+                    log_fn(f"Hata: {dep} kurulurken istisna oluştu: {exc}")
+        elif sys.platform == "win32" and shutil.which("winget"):
+            pkg_map = {"ffmpeg": "Gyan.FFmpeg", "node": "OpenJS.NodeJS.LTS"}
+            for dep in brew_deps:
+                log_fn(f"Kuruluyor: {dep} (winget)...")
+                subprocess.run(
+                    ["winget", "install", "--id", pkg_map[dep], "-e", "--silent"],
+                    check=False,
+                )
+        else:
+            log_fn(
+                "Otomatik paket yöneticisi (Homebrew / winget) bulunamadı. "
+                f"Lütfen şu araçları elle kurun: {', '.join(brew_deps)}"
+            )
+
+    remaining = check_dependencies()
+    return len(remaining) == 0, remaining
 
 
 def build_base_ydl_opts(
@@ -394,11 +471,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Linkte liste parametresi olsa bile sadece tek videoyu indir",
     )
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Eksik sistem bileşenlerini (yt-dlp, ffmpeg, node) kontrol et ve otomatik kur",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.setup:
+        ok, remaining = install_missing_dependencies()
+        return 0 if ok else 1
     if not args.url:
         return run_interactive()
 

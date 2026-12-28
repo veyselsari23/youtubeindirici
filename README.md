@@ -53,3 +53,13 @@ Masaüstü penceresi üzerinden link yapıştırıp kalite, klasör ve tarayıc�
 ```bash
 python3 yt_gui.py
 ```
+
+### 4. Eksik Bileşenleri Otomatik Kontrol ve Kurulum
+
+Eksik araçları (`yt-dlp`, `ffmpeg`, `node`) kontrol edip otomatik kurmak için:
+
+```bash
+python3 yt_indir.py --setup
+```
+
+Görsel arayüz (`yt_gui.py`) de açılışta eksikleri kontrol eder ve **Bileşenleri Kontrol Et / Kur** ile **Eklenti Rehberi** butonlarını sunar.
